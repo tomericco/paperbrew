@@ -7,7 +7,7 @@ const PDF = new Uint8Array([37, 80, 68, 70]);
 function makeDeps(over: Partial<Record<string, any>> = {}) {
   const api = {
     pair: vi.fn(),
-    claim: vi.fn(async () => ({ id: 'i1', layout: 'booklet' as const })),
+    claim: vi.fn(async () => ({ job: { id: 'i1', layout: 'booklet' as const } })),
     downloadPdf: vi.fn(async () => PDF),
     report: vi.fn(async () => {}),
     ...(over.api ?? {}),
@@ -26,9 +26,14 @@ function makeDeps(over: Partial<Record<string, any>> = {}) {
 }
 
 describe('runOnce', () => {
-  it('claim null -> idle', async () => {
-    const { deps } = makeDeps({ api: { claim: vi.fn(async () => null) } });
+  it('nothing to claim -> idle', async () => {
+    const { deps } = makeDeps({ api: { claim: vi.fn(async () => ({ job: null })) } });
     expect(await runOnce(deps, null)).toEqual({ outcome: 'idle', pending: null });
+  });
+
+  it("idle carries the server's next-check time", async () => {
+    const { deps } = makeDeps({ api: { claim: vi.fn(async () => ({ job: null, nextCheckSeconds: 600 })) } });
+    expect(await runOnce(deps, null)).toEqual({ outcome: 'idle', pending: null, nextCheckSeconds: 600 });
   });
 
   it('full success prints with the layout and reports ok', async () => {
@@ -192,12 +197,27 @@ describe('createApi', () => {
   const api = (impl: (url: string, init?: RequestInit) => Promise<Response>, token: string | null = 'tok') =>
     createApi('https://x.test/api', token, impl as unknown as typeof fetch);
 
-  it('claim: 204 -> null', async () => {
-    expect(await api(async () => res(204)).claim()).toBeNull();
+  it('claim: 204 -> no job', async () => {
+    expect(await api(async () => res(204)).claim()).toEqual({ job: null });
+  });
+
+  it.each([
+    ['600', 600],
+    ['5', 60],
+    ['0', 60],
+    ['999999', 43_200],
+  ])('claim: x-next-check-in %s -> %i seconds', async (value, seconds) => {
+    const f = async () => new Response(null, { status: 204, headers: { 'x-next-check-in': value } });
+    expect(await api(f).claim()).toEqual({ job: null, nextCheckSeconds: seconds });
+  });
+
+  it.each(['', 'soon', '-1', '1.5', '600, 600'])('claim: garbage x-next-check-in %j is ignored', async (value) => {
+    const f = async () => new Response(null, { status: 204, headers: { 'x-next-check-in': value } });
+    expect(await api(f).claim()).toEqual({ job: null });
   });
   it('claim: 200 -> job; sends bearer and POSTs to /agent/jobs/claim', async () => {
     const f = vi.fn(async (_u: string, _i?: RequestInit) => res(200, JSON.stringify({ id: 'a', layout: 'flat' }), { 'content-type': 'application/json' }));
-    expect(await api(f).claim()).toEqual({ id: 'a', layout: 'flat' });
+    expect(await api(f).claim()).toEqual({ job: { id: 'a', layout: 'flat' } });
     const [url, init] = f.mock.calls[0]!;
     expect(url).toBe('https://x.test/api/agent/jobs/claim');
     expect(init?.method).toBe('POST');

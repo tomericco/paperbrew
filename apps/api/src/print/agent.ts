@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { config } from '../config.js';
 import { pool } from '../db/client.js';
+import { nextCheckSeconds } from '../schedule/nextCheck.js';
 import { BusyError } from '../brew/lifecycle.js';
 import { renderIssuePdf } from '../brew/issuePdf.js';
 import type { PaperLayout } from '../brew/layout.js';
@@ -13,6 +15,21 @@ const ERROR_MAX = 500;
 
 // `requireDevice` is applied per route, never as `use('/agent/*')`: POST /agent/pair is unauthenticated.
 export const agent = new Hono<DeviceEnv>();
+
+/** How long the Mac should wait before asking again, from the user's schedule. */
+async function nextCheckFor(userId: string): Promise<number> {
+  if (!config.AUTOBREW_ENABLED) return nextCheckSeconds(null, null, new Date());
+  const { rows } = await pool.query<{
+    brew_enabled: boolean;
+    brew_days: number[];
+    brew_hour: number;
+    brew_timezone: string;
+    last_brew_at: Date | null;
+  }>('select brew_enabled, brew_days, brew_hour, brew_timezone, last_brew_at from users where id = $1', [userId]);
+  const u = rows[0];
+  const schedule = u?.brew_enabled ? { days: u.brew_days, hour: u.brew_hour, timezone: u.brew_timezone } : null;
+  return nextCheckSeconds(schedule, u?.last_brew_at ?? null, new Date());
+}
 
 // The Mac asks for work. One statement picks the oldest queued issue of the device's user and marks it
 // printing; `skip locked` makes two concurrent claims take different rows (or none), never the same.
@@ -30,7 +47,14 @@ agent.post('/agent/jobs/claim', requireDevice, async (c) => {
     [c.get('userId'), c.get('deviceId')],
   );
   const issue = rows[0];
-  if (!issue) return c.body(null, 204);
+  if (!issue) {
+    try {
+      c.header('x-next-check-in', String(await nextCheckFor(c.get('userId'))));
+    } catch (err) {
+      console.error('[print] next check failed', err); // the Mac falls back to its own interval
+    }
+    return c.body(null, 204);
+  }
   return c.json({ id: issue.id, layout: issue.layout });
 });
 

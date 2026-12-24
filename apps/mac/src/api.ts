@@ -26,6 +26,17 @@ export class GoneError extends Error {
 
 export type ClaimedJob = { id: string; layout: Layout };
 
+/** `job` is null when nothing is queued; then the server may say how long to wait before asking again. */
+export type Claim = { job: ClaimedJob | null; nextCheckSeconds?: number };
+
+const MIN_CHECK_S = 60;
+const MAX_CHECK_S = 12 * 3600;
+
+function parseNextCheck(header: string | null): number | undefined {
+  if (header === null || !/^\d+$/.test(header)) return undefined;
+  return Math.min(Math.max(Number(header), MIN_CHECK_S), MAX_CHECK_S);
+}
+
 const SHORT_TIMEOUT_MS = 30_000;
 const PDF_TIMEOUT_MS = 120_000;
 
@@ -78,16 +89,19 @@ export function createApi(base: string, token: string | null, fetchImpl: typeof 
       return { token: d.token, deviceId: d.deviceId };
     },
 
-    async claim(): Promise<ClaimedJob | null> {
+    async claim(): Promise<Claim> {
       const res = await request('/agent/jobs/claim', { method: 'POST', timeoutMs: SHORT_TIMEOUT_MS });
       common(res);
-      if (res.status === 204) return null;
+      if (res.status === 204) {
+        const nextCheckSeconds = parseNextCheck(res.headers.get('x-next-check-in'));
+        return nextCheckSeconds === undefined ? { job: null } : { job: null, nextCheckSeconds };
+      }
       if (res.status !== 200) throw new Error(`unexpected status ${res.status}`);
       const d = (await res.json().catch(() => null)) as { id?: unknown; layout?: unknown } | null;
       if (!d || typeof d.id !== 'string' || (d.layout !== 'flat' && d.layout !== 'booklet')) {
         throw new Error('unexpected claim response');
       }
-      return { id: d.id, layout: d.layout };
+      return { job: { id: d.id, layout: d.layout } };
     },
 
     /** 200 -> bytes; 204 -> null (nothing left to print, already marked printed: do not report). */

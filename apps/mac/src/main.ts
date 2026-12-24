@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { createApi, OfflineError } from './api';
 import { normalizeCode, parsePairLink } from './deepLink';
 import { runOnce, type RunResult } from './loop';
-import { createPoller, createTickLoop } from './poller';
+import { createPoller, createTickLoop, createTimer, manualCheckMessage, nextDelayMs } from './poller';
 import { parsePrinters } from './printers';
 import {
   confirmDetail,
@@ -25,7 +25,6 @@ import { statusText, type AppState } from './status';
 import { clearToken, loadSettings, loadToken, saveSettings, saveToken } from './store';
 import { lpstat, print, removeTemp, writeTemp } from './system';
 
-const POLL_MS = 60_000;
 const PROTOCOL = 'paperbrew';
 const PASTE_HTML = path.join(__dirname, 'paste.html');
 const SMOKE_TEST = !app.isPackaged && !!process.env.PAPERBREW_SMOKE_TEST;
@@ -42,7 +41,7 @@ let health: Health = { kind: 'ok' };
 let defaultPrinterName: string | null = null;
 let menuSeq = 0;
 let lastErrorNotified: string | null = null;
-let pollTimer: NodeJS.Timeout | null = null;
+let manualCheck = false;
 
 /** The origin baked in at build time (dist/defaults.json), used by Paste code… on a fresh install. */
 const defaults = (() => {
@@ -133,6 +132,7 @@ async function refreshMenu(): Promise<void> {
   if (lastPrinted) template.push({ label: lastPrinted, enabled: false });
   template.push(
     { type: 'separator' },
+    { label: 'Check now', enabled: connected, click: checkNow },
     { label: 'Printer', submenu: printerChoices },
     {
       label: 'Start at login',
@@ -160,7 +160,7 @@ function choosePrinter(name: string | null): void {
 }
 
 function disconnect(): void {
-  stopPolling();
+  timer.stop();
   clearToken();
   poller.reset();
   health = { kind: 'ok' };
@@ -170,35 +170,42 @@ function disconnect(): void {
 // ---- polling -------------------------------------------------------------------------------
 
 async function tickOnce(): Promise<void> {
-  const token = loadToken();
-  const settings = loadSettings();
-  if (!token || !settings.api) return;
-  // A result from a tick that started before a pair / disconnect / revoke is discarded inside the poller (null).
-  const result = await poller.tick({ base: `${settings.api}/api`, token, printer: settings.printer });
-  if (result) handleResult(result);
+  const manual = manualCheck;
+  manualCheck = false;
+  let result: RunResult | null = null;
+  try {
+    const token = loadToken();
+    const settings = loadSettings();
+    if (!token || !settings.api) return;
+    // A result from a tick that started before a pair / disconnect / revoke is discarded inside the poller (null).
+    result = await poller.tick({ base: `${settings.api}/api`, token, printer: settings.printer });
+    if (result) handleResult(result, manual);
+  } finally {
+    // Whatever happened, there is a next tick (unless polling was stopped).
+    timer.arm(nextDelayMs(result));
+  }
   await refreshMenu();
 }
 
 const tickLoop = createTickLoop(tickOnce);
-/** `force`: run again right after a tick that is in flight (used right after pairing). */
+/** `force`: run again right after a tick that is in flight (used after pairing and by Check now). */
 const tick = (force = false): Promise<void> => tickLoop(force);
+const timer = createTimer(() => void tick());
 
-function startPolling(): void {
-  if (!pollTimer) pollTimer = setInterval(() => void tick(), POLL_MS);
+function checkNow(): void {
+  manualCheck = true;
+  void tick(true);
 }
 
-function stopPolling(): void {
-  if (pollTimer) clearInterval(pollTimer);
-  pollTimer = null;
-}
-
-function handleResult(r: RunResult): void {
+function handleResult(r: RunResult, manual: boolean): void {
+  const answer = manual ? manualCheckMessage(r) : null;
+  if (answer) notify(answer);
   if (r.outcome !== 'failed') lastErrorNotified = null;
   switch (r.outcome) {
     case 'unauthorized':
       // Happens once per transition: the token is cleared right here, so later ticks do nothing.
       notify('Paperbrew removed this Mac. Click Connect this Mac in Settings to set it up again.');
-      stopPolling();
+      timer.stop();
       clearToken();
       poller.reset();
       health = { kind: 'ok' };
@@ -221,9 +228,9 @@ function handleResult(r: RunResult): void {
       const message = truncateError(r.error ?? 'unknown error');
       health = { kind: 'error', message };
       if (r.printerMissing) saveSettings({ printer: null }); // falls back to the default printer next time
-      // A persistent error (e.g. a bad server answer) would repeat every minute: tell the user once.
+      // A persistent error (e.g. a bad server answer) would repeat on every poll: tell the user once.
       const key = failureKey(r.issueId, message);
-      if (key !== lastErrorNotified) notify(`Couldn't print your issue: ${message}`);
+      if (manual || key !== lastErrorNotified) notify(`Couldn't print your issue: ${message}`);
       lastErrorNotified = key;
       break;
     }
@@ -257,7 +264,7 @@ async function pairWith(code: string, api: string): Promise<{ ok: boolean; error
     health = { kind: 'ok' };
     lastErrorNotified = null;
     notify('Connected to Paperbrew');
-    startPolling();
+    timer.start();
     void tick(true); // runs right after any in-flight (now stale) tick finishes
     void refreshMenu();
     return { ok: true };
@@ -395,7 +402,7 @@ if (!app.requestSingleInstanceLock()) {
     });
   });
 
-  app.on('before-quit', stopPolling);
+  app.on('before-quit', timer.stop);
 
   // Closing the paste window must not quit the app.
   app.on('window-all-closed', () => {});
@@ -415,7 +422,7 @@ if (!app.requestSingleInstanceLock()) {
     for (const url of queuedUrls.splice(0)) void handlePairLink(url);
 
     restoreUnreported();
-    startPolling();
+    timer.start();
     powerMonitor.on('resume', () => void tick());
     void tick();
 

@@ -146,11 +146,12 @@ The Mac app (a local agent) prints queued issues. It talks to these routes; ever
 | Route | Auth | Answers |
 |---|---|---|
 | `POST /agent/pair` `{ code, name? }` | none (the code is the credential) | `201 { token, deviceId }` (the token is shown once) · `400` bad body · `410` code expired, used or unknown |
-| `POST /agent/jobs/claim` | bearer | `200 { id, layout }` for the user's oldest queued issue, now `printing` · `204` nothing queued |
+| `POST /agent/jobs/claim` | bearer | `200 { id, layout }` for the user's oldest queued issue, now `printing` · `204` nothing queued, with `x-next-check-in: <seconds>` |
 | `GET /agent/issues/:id/pdf` | bearer | `200` the PDF · `204` nothing left to print (every article was archived since; the issue is **already marked printed**, so the Mac must **not** report a result) · `404` not this device's printing issue · `503` + `Retry-After: 30` while another brew renders (retry; the issue stays `printing`) · `500` render failed |
 | `POST /agent/issues/:id/result` `{ ok, error? }` | bearer | `204` recorded · `404` not this device's printing issue, or already reported · `400` bad body |
 
 - **Auth:** `Authorization: Bearer <token>` on every route except pairing. `401` means the device was revoked (or the token is unknown): stop and ask the user to pair again.
+- **Next check:** `x-next-check-in` says how long to wait before claiming again: until ten past the hour after the next brew slot (the tick runs at :05), at most 12 hours (also with no schedule, or `AUTOBREW_ENABLED` off). It is missing if the server could not compute it; then use your own interval.
 - **States:** `queued` → `printing` (claimed) → `printed` or `failed`. `ok: true` marks the issue printed and archives its articles; `ok: false` marks it failed with `error` (cut to 500 characters). A failed issue can be printed again from Settings.
 - **Timeout:** an issue `printing` for over 30 minutes is failed with `error = 'timed out'` by the stale sweep in `/cron/tick`, so the Mac must report within 30 minutes of claiming. A success reported late for a `timed out` issue still counts (`ok: true` makes it `printed` and archives its articles); a late `ok: false` is a `404`.
 
