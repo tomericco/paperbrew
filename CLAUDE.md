@@ -75,7 +75,7 @@ All from the repo root:
 - `/agent/*` routes use `Authorization: Bearer <token>` (401 = revoked): `POST /agent/jobs/claim`, `GET /agent/issues/:id/pdf`, `POST /agent/issues/:id/result`. Contract in `apps/api/README.md`.
 - Issue states: `queued` → `printing` → `printed` | `failed`. The stale sweep in `/cron/tick` fails an issue stuck `printing` for 30 minutes (`timed out`); a late success report still counts.
 - `MAC_APP_URL` (API env) is the Mac app download link; Settings shows the Printer section only when it is set. The hosted `.dmg` must be built with the real web origin in `PAPERBREW_API_URL`.
-- The Mac app (`apps/mac`) polls every 60 s, pairs via the `paperbrew://` link or **Paste code…**, and is one Mac per user.
+- The Mac app (`apps/mac`) sleeps until the server expects work: a 204 claim carries `x-next-check-in` seconds (ten past the hour after the next brew slot, at most 12 h; `src/schedule/nextCheck.ts`). It falls back to 15 minutes (older server, offline, failure), looks again after 60 s when it printed, and has **Check now** in the menu. Every poll is a billed function call (60 s polling got the Vercel account paused). It pairs via the `paperbrew://` link or **Paste code…**, and is one Mac per user.
 
 ## Open decisions
 - Inbound provider: CloudMailin (decided 2026-11-01: free, no domain needed; addresses are `<id>+{token}@cloudmailin.net`). Adapter in `src/inbound/cloudmailin.ts`; the Postmark adapter (`src/inbound/postmark.ts`) is kept as the alternative. Both feed one shared handler in `src/app.ts`.

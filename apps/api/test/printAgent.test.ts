@@ -8,9 +8,8 @@ const clientQuery = vi.fn();
 const release = vi.fn();
 const connect = vi.fn();
 
-vi.mock('../src/config.js', () => ({
-  config: { BETTER_AUTH_URL: 'http://localhost:5173' },
-}));
+const config = { BETTER_AUTH_URL: 'http://localhost:5173', AUTOBREW_ENABLED: true };
+vi.mock('../src/config.js', () => ({ config }));
 vi.mock('../src/routes/library.js', () => ({
   requireUser: createMiddleware<{ Variables: { userId: string } }>(async (c, next) => {
     c.set('userId', 'user-1');
@@ -56,7 +55,11 @@ beforeEach(() => {
   connect.mockResolvedValue({ query: clientQuery, release });
 });
 
-afterEach(() => vi.resetAllMocks());
+afterEach(() => {
+  vi.resetAllMocks();
+  vi.useRealTimers();
+  config.AUTOBREW_ENABLED = true;
+});
 
 describe('a revoked or unknown token', () => {
   it.each([
@@ -114,6 +117,52 @@ describe('POST /agent/jobs/claim', () => {
     const [a, b] = await Promise.all([post('/agent/jobs/claim'), post('/agent/jobs/claim')]);
 
     expect([a.status, b.status].sort()).toEqual([200, 204]);
+  });
+});
+
+describe('POST /agent/jobs/claim: x-next-check-in on 204', () => {
+  const user = { brew_enabled: true, brew_days: [0, 1, 2, 3, 4, 5, 6], brew_hour: 7, brew_timezone: 'UTC', last_brew_at: null };
+  const withUser = (row: unknown) =>
+    pool((sql) => (/from users/.test(sql) ? { rows: [row], rowCount: 1 } : { rows: [], rowCount: 0 }));
+  const header = async () => {
+    const res = await post('/agent/jobs/claim');
+    expect(res.status).toBe(204);
+    return res.headers.get('x-next-check-in');
+  };
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-24T06:00:00Z'));
+  });
+
+  it("says how long until the user's schedule next has work", async () => {
+    withUser(user);
+    expect(await header()).toBe('4200'); // 07:10
+  });
+
+  it('12 hours when the schedule is off', async () => {
+    withUser({ ...user, brew_enabled: false });
+    expect(await header()).toBe('43200');
+  });
+
+  it('12 hours when AUTOBREW_ENABLED is off', async () => {
+    config.AUTOBREW_ENABLED = false;
+    withUser(user);
+    expect(await header()).toBe('43200');
+  });
+
+  it('still 204, without the header, when it cannot be computed', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    pool((sql) => {
+      if (/from users/.test(sql)) throw new Error('db down');
+      return { rows: [], rowCount: 0 };
+    });
+    expect(await header()).toBeNull();
+    log.mockRestore();
+  });
+
+  it('a claimed issue carries no header', async () => {
+    pool(() => ({ rows: [{ id: ISSUE_ID, layout: 'flat' }], rowCount: 1 }));
+    expect((await post('/agent/jobs/claim')).headers.get('x-next-check-in')).toBeNull();
   });
 });
 

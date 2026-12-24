@@ -21,6 +21,8 @@ export type RunResult = {
   issueId?: string;
   /** 'printed' because the server said there was nothing left to print: nothing went to the printer. */
   nothingToPrint?: true;
+  /** On 'idle': how long the server says to wait before asking again. */
+  nextCheckSeconds?: number;
 };
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -45,9 +47,17 @@ export async function runOnce(deps: LoopDeps, pending: Pending): Promise<RunResu
 
   let job: NonNullable<Pending>;
   try {
-    const claimed = pending ?? (await api.claim());
-    if (!claimed) return { outcome: 'idle', pending: null };
-    job = claimed;
+    if (pending) {
+      job = pending;
+    } else {
+      const claim = await api.claim();
+      if (!claim.job) {
+        const idle: RunResult = { outcome: 'idle', pending: null };
+        if (claim.nextCheckSeconds !== undefined) idle.nextCheckSeconds = claim.nextCheckSeconds;
+        return idle;
+      }
+      job = claim.job;
+    }
   } catch (err) {
     // Nothing was claimed, so there is nothing to keep.
     return mapPhaseError(err, null);

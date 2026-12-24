@@ -25,7 +25,7 @@ const STATUS_TAGS: Record<IssueStatus, string> = {
   failed: 'tag tag-warn',
 };
 
-const SEEN_RECENTLY_MS = 15 * 60 * 1000;
+const SEEN_RECENTLY_MS = 13 * 60 * 60 * 1000;
 
 /** "Today 7:00 AM", "Yesterday 7:00 AM", then "Nov 22, 7:00 AM" (with the year when it isn't this year). */
 export function friendlyDate(iso: string, now = new Date()): string {
@@ -124,7 +124,7 @@ export function PrinterSection({
     }
   }
 
-  // The app checks in every minute, so a Mac quiet for 15 minutes is not ready to print.
+  // With nothing scheduled the app sleeps up to 12 hours, so only a Mac quiet for longer is not ready to print.
   const device = devices?.[0];
   const fresh = !!device?.lastSeenAt && Date.now() - new Date(device.lastSeenAt).getTime() < SEEN_RECENTLY_MS;
   const status: SectionStatus | null = loadError

@@ -83,10 +83,10 @@ anything odd.
 5. **Starts at login.** Log out and back in. Paperbrew is running again.
 6. **Print for real.** The API must run with `AUTOBREW_ENABLED=true` and the schedule must be enabled in Settings.
    `CRON_SECRET` is in the API's environment (ask whoever deployed it). Make an issue come due: set the schedule to the current hour, then trigger the check with
-   `curl -H "Authorization: Bearer $CRON_SECRET" https://<your-api-address>/cron/tick`. Within about a minute a
+   `curl -H "Authorization: Bearer $CRON_SECRET" https://<your-api-address>/cron/tick`. Choose **Check now** in the menu: a
    notification appears and the printer prints a two-sided A4 booklet (flipped on the short edge). Settings shows
    **Printed** and the articles are archived.
 7. **Printer goes missing.** Choose a printer in the menu, then delete that printer in System Settings > Printers
-   & Scanners. Queue another issue as in step 6. A failure notification appears and Settings shows **Failed** with
-   the printer's error. Click **Print again**: it prints on the default printer.
-8. **Remove the device.** In Settings remove this Mac. Within a minute the menu-bar icon says "Not connected".
+   & Scanners. Queue another issue as in step 6 and choose **Check now**. A failure notification appears and Settings shows **Failed** with
+   the printer's error. Click **Print again**, then **Check now**: it prints on the default printer.
+8. **Remove the device.** In Settings remove this Mac, then choose **Check now**. The menu-bar icon says "Not connected".

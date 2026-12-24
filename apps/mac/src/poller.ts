@@ -1,7 +1,50 @@
 import type { Pending, RunResult } from './loop';
 
-/** After this many consecutive offline ticks on the same unprinted issue, stop holding on to it. */
-export const MAX_OFFLINE_TICKS = 5;
+/** The wait when the server does not say. Each poll is a server function call, so keep this long. */
+export const POLL_MS = 15 * 60_000;
+
+/**
+ * After this many consecutive offline ticks on the same unprinted issue, stop holding on to it. Offline ticks come
+ * POLL_MS apart, so that is 30 minutes, the server's print timeout (sooner if Check now or a wake adds ticks).
+ */
+export const MAX_OFFLINE_TICKS = 3;
+
+/** How long to sleep after a tick. `null`: it threw, or its result was discarded. */
+export function nextDelayMs(result: RunResult | null): number {
+  if (result?.outcome === 'printed') return 60_000; // more may be queued
+  if (result?.outcome === 'idle' && result.nextCheckSeconds !== undefined) return result.nextCheckSeconds * 1000;
+  return POLL_MS;
+}
+
+/** What to tell the user after Check now, when the tick's result would not notify by itself. */
+export function manualCheckMessage(result: RunResult): string | null {
+  if (result.outcome === 'idle' || result.nothingToPrint) return 'Nothing to print right now';
+  if (result.outcome === 'offline') return "Can't reach Paperbrew";
+  return null;
+}
+
+/** The one timer between ticks: arming replaces it, and after `stop` arming does nothing until `start`. */
+export function createTimer(fire: () => void) {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let active = false;
+  function clear(): void {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+  }
+  return {
+    start(): void {
+      active = true;
+    },
+    arm(ms: number): void {
+      clear();
+      if (active) timer = setTimeout(fire, ms);
+    },
+    stop(): void {
+      active = false;
+      clear();
+    },
+  };
+}
 
 export type PollerDeps<C = void> = {
   /** One poll step, given the issue we are holding (if any) and whatever the caller passed to `tick`. */
@@ -100,7 +143,7 @@ export function createPoller<C = void>(deps: PollerDeps<C>) {
 /**
  * Serializes whole ticks (the poller step plus whatever the caller does around it). A `force` request that arrives
  * while a tick is running is not lost: the tick runs again right after the current one finishes. A plain request
- * during a running tick is dropped (the timer will come around again).
+ * during a running tick is dropped (that tick re-arms the timer when it finishes).
  */
 export function createTickLoop(once: () => Promise<void>) {
   let ticking = false;
